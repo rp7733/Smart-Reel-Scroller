@@ -36,6 +36,40 @@ public class ScrollService extends AccessibilityService {
     private double finishedFraction=-1;
     private long settleUntil=0;
     private boolean sawAd=false;
+    private final VisualProgress visual=new VisualProgress();
+    private ReelDetector.Sample visualSample;
+    private long visualAt=0, lastCapture=0, timerStart=0;
+    private boolean captureBusy=false, allowAds=true;
+    private int mode=0, seconds=30, generation=0;
+    private void resetVisual(){visual.reset();visualSample=null;visualAt=0;generation++;}
+    private void capture(long now) {
+        if(android.os.Build.VERSION.SDK_INT<30||captureBusy||now-lastCapture<450)return;
+        lastCapture=now;captureBusy=true;final int token=generation;
+        try { takeScreenshot(android.view.Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback(){
+            @Override public void onSuccess(ScreenshotResult r){
+                android.hardware.HardwareBuffer buffer=r.getHardwareBuffer();
+                android.graphics.Bitmap hw=null,soft=null;
+                try {
+                    if(!running||sawAd||token!=generation)return;
+                    hw=android.graphics.Bitmap.wrapHardwareBuffer(buffer,r.getColorSpace());
+                    if(hw==null)return;
+                    soft=hw.copy(android.graphics.Bitmap.Config.ARGB_8888,false);
+                    if(soft==null)return;
+                    int w=soft.getWidth(),h=soft.getHeight();
+                    if(w>h)return;
+                    // Read a scaled screen entirely in RAM; no file output.
+                    int tw=Math.min(360,w),th=h;
+                    android.graphics.Bitmap small=android.graphics.Bitmap.createScaledBitmap(soft,tw,th,false);
+                    try {int[] pixels=new int[tw*th];small.getPixels(pixels,0,tw,0,0,tw,th);
+                        long t=SystemClock.uptimeMillis();
+                        visualSample=visual.observe(VisualProgress.find(pixels,tw,th,visual.preferredY()),t);visualAt=t;
+                    } finally {if(small!=soft)small.recycle();}
+                } catch(RuntimeException ignored){visualSample=null;}
+                finally {if(soft!=null)soft.recycle();if(hw!=null)hw.recycle();buffer.close();captureBusy=false;}
+            }
+            @Override public void onFailure(int e){captureBusy=false;visualSample=null;}
+        }); } catch(RuntimeException e){captureBusy=false;}
+    }
     private boolean running = false, gestureBusy = false;
     private String target = "";
     private long lastScroll = 0, lastTap = 0;
@@ -64,9 +98,11 @@ public class ScrollService extends AccessibilityService {
         if (root == null) { status.setText("Open target app first"); return; }
         String p = AdRules.norm(root.getPackageName()); root.recycle();
         if (AdRules.blockedPackage(p)) { status.setText("Open a supported app"); return; }
-        target=p; running=true; lastScroll=0; lastTap=0; detector.reset(); awaitingNew=false; sawAd=false; settleUntil=0; toggle.setText("Pause"); status.setText("Watching reel");
+        android.content.SharedPreferences prefs=getSharedPreferences("controls",MODE_PRIVATE);
+        mode=prefs.getInt("mode",0);seconds=Math.max(1,Math.min(300,prefs.getInt("seconds",30)));allowAds=prefs.getBoolean("ads",true);
+        timerStart=SystemClock.uptimeMillis();resetVisual();target=p; running=true; lastScroll=0; lastTap=0; detector.reset(); awaitingNew=false; sawAd=false; settleUntil=0; toggle.setText("Pause"); status.setText("Watching reel");
     }
-    private void pause(String why) { running=false; target=""; detector.reset(); awaitingNew=false; if(toggle!=null) toggle.setText("Start"); if(status!=null) status.setText(why); }
+    private void pause(String why) { running=false; target=""; resetVisual(); detector.reset(); awaitingNew=false; if(toggle!=null) toggle.setText("Start"); if(status!=null) status.setText(why); }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) {
         // The loop checks the active root before every action. No event data is stored.
     }
@@ -91,9 +127,9 @@ public class ScrollService extends AccessibilityService {
             }
             long now=SystemClock.uptimeMillis();
             if(ad) {
-                if(!sawAd) detector.reset(); sawAd=true;
+                if(!sawAd) {detector.reset();resetVisual();} sawAd=true; timerStart=now;
                 status.setText("Ad • waiting for Skip/Close");
-                if(now-lastTap<1600) return;
+                if(!allowAds || now-lastTap<1600) return;
                 Node best=null; int score=0;
                 for(Node n:nodes) {
                     if(!n.n.isVisibleToUser()||!n.n.isEnabled()||AdRules.unsafe(n.text)||AdRules.unsafe(n.desc)) continue;
@@ -105,22 +141,32 @@ public class ScrollService extends AccessibilityService {
                 if(best!=null && click(best.n)) { lastTap=now; lastScroll=now; status.setText("Ad • dismissal tapped"); }
                 return;
             }
-            if(sawAd) { sawAd=false; detector.reset(); settleUntil=now+750; }
+            if(sawAd) { sawAd=false; detector.reset(); resetVisual(); timerStart=now; settleUntil=now+750; }
             if(now<settleUntil || now-lastTap<750) return;
-            ReelDetector.Sample sample=readProgress(nodes);
-            // Sponsored feed cards may be swiped only in a recognizable reel UI.
-            if(sponsored && reelContext(nodes) && !awaitingNew) {
-                advance(sample,now,"Sponsored reel • skipping"); return;
+            boolean context=reelContext(nodes);
+            if(!context) {resetVisual();detector.reset();timerStart=now;status.setText("Waiting for reel screen");return;}
+            boolean paused=false;
+            for(Node n:nodes)if(n.n.isVisibleToUser() && (n.text.matches("video paused|reel paused|playback paused|buffering video")||n.desc.matches("video paused|reel paused|playback paused|buffering video")))paused=true;
+            if(paused){timerStart=now;resetVisual();detector.reset();status.setText("Playback paused • waiting");return;}
+            ReelDetector.Sample sample=mode==1?null:readProgress(nodes);
+            if(sample==null && mode!=1){capture(now);if(now-visualAt<1200)sample=visualSample;}
+            if(allowAds && sponsored && !awaitingNew){advance(sample,now,"Sponsored reel • skipping");if(mode==1)awaitingNew=false;return;}
+            if(mode==1 || (mode==2 && sample==null)){
+                if(now-timerStart>=seconds*1000L){timerStart=now;advance(null,now,"Timer • next reel");awaitingNew=false;return;}
+                status.setText("Timer • "+Math.max(0,(seconds*1000L-now+timerStart+999)/1000)+" sec");return;
             }
+            if(sample!=null)timerStart=now;
+            // Sponsored feed cards may be swiped only in a recognizable reel UI.
+            
             if(awaitingNew) {
                 // Require a new identity or a clear drop in progress before arming again.
-                if(sample!=null && ((!sample.key.equals(finishedKey)) || (finishedFraction>.85 && sample.fraction>=0 && sample.fraction<.15))) {
+                if(sample!=null && ((!sample.key.equals(finishedKey)) || sample.key.startsWith("visual:") || (sample.fraction>=0 && sample.fraction<.25))) {
                     awaitingNew=false; detector.reset();
                 } else { status.setText("Waiting for next reel • Next if needed"); return; }
             }
             if(sample==null) { detector.reset(); status.setText("Progress hidden • use Next if needed"); return; }
-            if(detector.observe(sample,now)) { advance(sample,now,"Reel complete • next"); return; }
-            status.setText(sample.fraction>=0?"Watching reel • "+Math.min(100,(int)(sample.fraction*100))+"%":"Watching reel");
+            if((sample.key.startsWith("visual:") && sample.ended) || detector.observe(sample,now)) { advance(sample,now,"Reel complete • next"); return; }
+            status.setText(sample.fraction>=0?(sample.key.startsWith("visual:")?"Line • ":"Playback • ")+Math.min(100,(int)(sample.fraction*100))+"%":"Watching reel");
         } finally { for(Node n:nodes) n.n.recycle(); while(!queue.isEmpty()) queue.removeFirst().recycle(); }
     }
     private boolean reelContext(ArrayList<Node> nodes) {
@@ -178,7 +224,7 @@ public class ScrollService extends AccessibilityService {
     }
     private void advance(ReelDetector.Sample sample,long now,String message) {
         awaitingNew=true; finishedKey=sample==null?"":sample.key; finishedFraction=sample==null?-1:sample.fraction;
-        detector.reset(); settleUntil=now+1100; lastScroll=now; status.setText(message); swipe();
+        detector.reset(); resetVisual(); timerStart=now; settleUntil=now+1100; lastScroll=now; status.setText(message); swipe();
     }
     private void manualNext() {
         if(!running||gestureBusy)return;
@@ -186,7 +232,7 @@ public class ScrollService extends AccessibilityService {
         boolean same=target.equals(AdRules.norm(root.getPackageName()));root.recycle();
         if(!same){pause("Paused • app changed");return;}
         if(sawAd){status.setText("Ad • dismiss first");return;}
-        awaitingNew=false; detector.reset(); settleUntil=SystemClock.uptimeMillis()+1100; swipe();
+        awaitingNew=false; detector.reset(); resetVisual(); timerStart=SystemClock.uptimeMillis(); settleUntil=timerStart+1100; swipe();
     }
     private boolean nearbyAd(AccessibilityNodeInfo node) {
         AccessibilityNodeInfo parent=node.getParent();
