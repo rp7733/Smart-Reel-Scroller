@@ -1,0 +1,2 @@
+package in.smartscroll.overlay;
+public class LogicTest {static int n;static void ck(boolean v){if(!v)throw new AssertionError("check "+(n+1));n++;}public static void main(String[] x){Logic l=new Logic();l.reset(10);ck(!l.timer(2000));ck(l.remaining==8000);ck(l.timer(8000));l.reset(3);ck(!l.line(.2));ck(!l.line(.4));ck(!l.line(.9));ck(l.line(.02));l.reset(5);ck(!l.line(.1));ck(!l.line(.5));ck(l.line(1));l.reset(5);ck(!l.line(1));ck(!l.line(-1));System.out.println(n+" checks passed");}}

@@ -15,13 +15,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Detector unit checks
+      - name: Logic checks
         run: |
-          javac -d /tmp/reel-tests app/src/main/java/in/smartscroll/app/{ReelDetector,VisualProgress,AdRules}.java tests/*.java
-          java -cp /tmp/reel-tests in.smartscroll.app.ReelDetectorTest
-          java -cp /tmp/reel-tests in.smartscroll.app.VisualProgressTest
-      - run: gradle --no-daemon :app:assembleDebug
+          javac -d /tmp/overlay-tests app/src/main/java/in/smartscroll/overlay/Logic.java tests/LogicTest.java
+          java -cp /tmp/overlay-tests in.smartscroll.overlay.LogicTest
+      - run: gradle --no-daemon :app:assembleDebug :fixture:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: Smart-Auto-Scroller-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Smart-Reel-Overlay-V4-Two-APKs
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            fixture/build/outputs/apk/debug/fixture-debug.apk

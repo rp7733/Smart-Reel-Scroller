@@ -1,13 +1,7 @@
 plugins { id 'com.android.application' }
 android {
-    namespace 'in.smartscroll.app'
-    compileSdk 35
-    defaultConfig {
-        applicationId 'in.smartscroll.app'
-        minSdk 24
-        targetSdk 35
-        versionCode 3
-        versionName '3.0'
-    }
-    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+ namespace 'in.smartscroll.overlay'
+ compileSdk 35
+ defaultConfig { applicationId 'in.smartscroll.overlay'; minSdk 30; targetSdk 34; versionCode 4; versionName '4.0' }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
