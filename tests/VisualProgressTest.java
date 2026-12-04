@@ -1,4 +1,4 @@
-package in.smartscroll.app;
+package in.smartscroll.overlay;
 import java.util.Arrays;
 public class VisualProgressTest {
  static VisualProgress.Line frame(double fraction,int preferred){int w=300,h=600,y=510;int[] p=new int[w*h];Arrays.fill(p,0xff202020);for(int x=0;x<w;x++)p[y*w+x]=x<w*fraction?0xffeeeeee:0xff696969;return VisualProgress.find(p,w,h,preferred);}
